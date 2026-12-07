@@ -259,7 +259,7 @@ func (w *Worker) processJob(ctx context.Context, job *models.ProcessingJob, jobD
 	if job.IsReprocess {
 		archivePath = job.IngestPath // already the archive path
 	} else {
-		archivePath, err = w.s3Client.ArchiveOriginal(ctx, job.IngestPath)
+		archivePath, err = w.s3Client.ArchiveOriginal(ctx, job.IngestPath, localPath)
 		if err != nil {
 			return fmt.Errorf("archiving failed: %w", err)
 		}

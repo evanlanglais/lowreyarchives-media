@@ -93,53 +93,22 @@ func (s *S3Client) UploadFileToMedia(ctx context.Context, key string, filePath s
 	return nil
 }
 
-// ArchiveOriginal moves the original file to the archive path in the media bucket
-// Uses ComposeObject for server-side copy which handles files of any size
-func (s *S3Client) ArchiveOriginal(ctx context.Context, ingestKey string) (string, error) {
-	// Construct archive path: archive/{original_filename}
-	filename := path.Base(ingestKey)
-	archiveKey := path.Join(s.archivePath, filename)
+// ArchiveOriginal uploads the original, already downloaded to localPath, to the archive path
+// in the media bucket. It uploads rather than copying server-side: R2 answers a CopyObject
+// only once the copy is done, which outlasts the client's response timeout for large files,
+// and caps a single copy at 5 GiB. FPutObject handles any size with equal multipart parts.
+func (s *S3Client) ArchiveOriginal(ctx context.Context, ingestKey, localPath string) (string, error) {
+	archiveKey := path.Join(s.archivePath, path.Base(ingestKey))
 
-	// Get source object info to check size
+	// Keep the content type the browser uploaded with, as the server-side copy did.
 	srcInfo, err := s.client.StatObject(ctx, s.ingestBucket, ingestKey, minio.StatObjectOptions{})
 	if err != nil {
 		return "", fmt.Errorf("failed to stat source object: %w", err)
 	}
 
-	// For files <= 5GB, use simple CopyObject (more efficient)
-	// For files > 5GB, use ComposeObject which handles multipart copy
-	const maxSingleCopySize = 5 * 1024 * 1024 * 1024 // 5GB
-
-	if srcInfo.Size <= maxSingleCopySize {
-		// Simple copy for smaller files
-		src := minio.CopySrcOptions{
-			Bucket: s.ingestBucket,
-			Object: ingestKey,
-		}
-		dst := minio.CopyDestOptions{
-			Bucket: s.mediaBucket,
-			Object: archiveKey,
-		}
-		_, err := s.client.CopyObject(ctx, dst, src)
-		if err != nil {
-			return "", fmt.Errorf("failed to archive original: %w", err)
-		}
-	} else {
-		// Use ComposeObject for large files (handles multipart copy internally)
-		src := minio.CopySrcOptions{
-			Bucket: s.ingestBucket,
-			Object: ingestKey,
-		}
-		dst := minio.CopyDestOptions{
-			Bucket: s.mediaBucket,
-			Object: archiveKey,
-		}
-		_, err := s.client.ComposeObject(ctx, dst, src)
-		if err != nil {
-			return "", fmt.Errorf("failed to archive large original: %w", err)
-		}
+	if err := s.UploadFileToMedia(ctx, archiveKey, localPath, srcInfo.ContentType); err != nil {
+		return "", fmt.Errorf("failed to archive original: %w", err)
 	}
-
 	return archiveKey, nil
 }
 
